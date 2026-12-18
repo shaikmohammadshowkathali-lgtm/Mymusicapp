@@ -1,30 +1,56 @@
 import 'dart:convert';
-import 'dart:io';
+import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:just_audio/just_audio.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
-// Get a free client id at https://devportal.jamendo.com
-const clientId = '74b7884d';
+// Free key: Google Cloud Console > enable "YouTube Data API v3" > Credentials > API key
+const ytKey = 'AIzaSyCP2z-idAhngc2vfIbJEom-_c0mXsSDD3c';
+const green = Color(0xFF1DB954);
+
+class Song {
+  final String id, title, artist, image;
+  Song(this.id, this.title, this.artist, this.image);
+}
+
+String _clean(String s) => s
+    .replaceAll('&amp;', '&')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&quot;', '"');
+
+Future<List<Song>> _fetch(String q) async {
+  final uri = Uri.https('www.googleapis.com', '/youtube/v3/search', {
+    'part': 'snippet',
+    'type': 'video',
+    'videoCategoryId': '10',
+    'videoEmbeddable': 'true',
+    'maxResults': '20',
+    'q': q,
+    'key': ytKey,
+  });
+  final j = jsonDecode((await http.get(uri)).body);
+  if (j['items'] == null) throw Exception(j['error']?['message'] ?? 'No results');
+  return (j['items'] as List).map((e) {
+    final s = e['snippet'];
+    return Song(e['id']['videoId'], _clean(s['title']), _clean(s['channelTitle']),
+        s['thumbnails']['medium']['url']);
+  }).toList();
+}
+
+final Map<String, Future<List<Song>>> _cache = {};
+Future<List<Song>> getSongs(String q) {
+  final f = _cache.putIfAbsent(q, () => _fetch(q));
+  f.catchError((_) {
+    _cache.remove(q);
+    return <Song>[];
+  });
+  return f;
+}
+
+void openPlayer(BuildContext c, List<Song> q, int i) =>
+    Navigator.push(c, MaterialPageRoute(builder: (_) => NowPlaying(q, i)));
 
 void main() => runApp(const MyApp());
-
-class Track {
-  final String id, name, artist, image, audio;
-  Track(this.id, this.name, this.artist, this.image, this.audio);
-  factory Track.fromJson(Map j) => Track('${j['id']}', j['name'] ?? '',
-      j['artist_name'] ?? '', j['image'] ?? '', j['audio'] ?? '');
-  factory Track.fromItunes(Map j) => Track(
-      '${j['trackId']}',
-      '${j['trackName'] ?? ''}',
-      '${j['artistName'] ?? ''}',
-      '${j['artworkUrl100'] ?? ''}'.replaceAll('100x100', '300x300'),
-      '${j['previewUrl'] ?? ''}');
-  bool get isPreview => audio.contains('mzstatic.com');
-  Map toJson() =>
-      {'id': id, 'name': name, 'artist_name': artist, 'image': image, 'audio': audio};
-}
 
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
@@ -33,251 +59,269 @@ class MyApp extends StatelessWidget {
         title: 'My Music',
         debugShowCheckedModeBanner: false,
         theme: ThemeData.dark(useMaterial3: true).copyWith(
-            colorScheme: ColorScheme.fromSeed(
-                seedColor: const Color(0xFF1DB954), brightness: Brightness.dark)),
-        home: const Home(),
+          scaffoldBackgroundColor: const Color(0xFF121212),
+          colorScheme:
+              ColorScheme.fromSeed(seedColor: green, brightness: Brightness.dark),
+        ),
+        home: const Shell(),
       );
 }
 
-class Home extends StatefulWidget {
-  const Home({super.key});
+class Shell extends StatefulWidget {
+  const Shell({super.key});
   @override
-  State<Home> createState() => _HomeState();
+  State<Shell> createState() => _ShellState();
 }
 
-class _HomeState extends State<Home> {
-  final player = AudioPlayer();
-  final search = TextEditingController();
-  List<Track> results = [], downloads = [];
-  Track? current;
+class _ShellState extends State<Shell> {
   int tab = 0;
-  bool loading = false;
-  bool mainstream = false;
-  Directory? dir;
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: SafeArea(
+            child: IndexedStack(index: tab, children: const [HomeTab(), SearchTab()])),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: tab,
+          onDestinationSelected: (i) => setState(() => tab = i),
+          destinations: const [
+            NavigationDestination(icon: Icon(Icons.home), label: 'Home'),
+            NavigationDestination(icon: Icon(Icons.search), label: 'Search'),
+          ],
+        ),
+      );
+}
+
+class HomeTab extends StatefulWidget {
+  const HomeTab({super.key});
+  @override
+  State<HomeTab> createState() => _HomeTabState();
+}
+
+class _HomeTabState extends State<HomeTab> {
+  String lang = 'Telugu';
+  static const langs = ['Telugu', 'Hindi', 'Tamil', 'Malayalam', 'Kannada', 'English', 'Punjabi'];
+  static const kinds = ['Trending hits', 'Romantic melodies', 'Dance party'];
+
+  Widget section(String kind) => FutureBuilder<List<Song>>(
+        future: getSongs('$lang $kind songs official video'),
+        builder: (_, s) {
+          Widget body;
+          if (s.connectionState != ConnectionState.done) {
+            body = const SizedBox(
+                height: 190, child: Center(child: CircularProgressIndicator()));
+          } else if (s.hasError) {
+            body = Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text('Could not load: ${s.error}'));
+          } else {
+            final l = s.data!;
+            body = SizedBox(
+              height: 200,
+              child: ListView.builder(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                itemCount: l.length,
+                itemBuilder: (_, i) => GestureDetector(
+                  onTap: () => openPlayer(context, l, i),
+                  child: Container(
+                    width: 140,
+                    margin: const EdgeInsets.only(right: 12),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.network(l[i].image,
+                              width: 140, height: 140, fit: BoxFit.cover)),
+                      const SizedBox(height: 6),
+                      Text(l[i].title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12)),
+                    ]),
+                  ),
+                ),
+              ),
+            );
+          }
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+                padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
+                child: Text('$lang $kind',
+                    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
+            body,
+          ]);
+        },
+      );
 
   @override
-  void initState() {
-    super.initState();
-    _init();
-  }
+  Widget build(BuildContext context) => ListView(children: [
+        const Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: Text('Good evening',
+                style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold))),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(children: [
+            for (final l in langs)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                    label: Text(l),
+                    selected: lang == l,
+                    onSelected: (_) => setState(() => lang = l)),
+              ),
+          ]),
+        ),
+        for (final k in kinds) section(k),
+        const SizedBox(height: 24),
+      ]);
+}
 
-  Future<void> _init() async {
-    dir = await getApplicationDocumentsDirectory();
-    await _loadDownloads();
-    await _fetch('');
-  }
+class SearchTab extends StatefulWidget {
+  const SearchTab({super.key});
+  @override
+  State<SearchTab> createState() => _SearchTabState();
+}
 
-  Future<void> _fetch(String q) async {
-    setState(() => loading = true);
+class _SearchTabState extends State<SearchTab> {
+  final ctrl = TextEditingController();
+  List<Song> res = [];
+  bool loading = false;
+  String? err;
+
+  Future<void> _go(String q) async {
+    if (q.trim().isEmpty) return;
+    setState(() {
+      loading = true;
+      err = null;
+    });
     try {
-      if (mainstream) {
-        final uri = Uri.https('itunes.apple.com', '/search', {
-          'term': q.isEmpty ? 'telugu hits' : q,
-          'media': 'music',
-          'entity': 'song',
-          'country': 'IN',
-          'limit': '50',
-        });
-        final r = await http.get(uri);
-        final list = (jsonDecode(r.body)['results'] as List);
-        results = list
-            .where((e) => '${e['previewUrl'] ?? ''}' != '')
-            .map((e) => Track.fromItunes(e))
-            .toList();
-      } else {
-        final uri = Uri.https('api.jamendo.com', '/v3.0/tracks/', {
-          'client_id': clientId,
-          'format': 'json',
-          'limit': '30',
-          'audioformat': 'mp32',
-          if (q.isEmpty) 'order': 'popularity_week' else 'search': q,
-        });
-        final r = await http.get(uri);
-        final list = (jsonDecode(r.body)['results'] as List);
-        results = list.map((e) => Track.fromJson(e)).toList();
-      }
-    } catch (_) {
-      results = [];
+      res = await getSongs('$q song official video');
+    } catch (e) {
+      err = '$e';
     }
     if (mounted) setState(() => loading = false);
   }
 
-  Future<void> _loadDownloads() async {
-    final files = dir!.listSync().where((f) => f.path.endsWith('.json'));
-    downloads = files
-        .map((f) => Track.fromJson(jsonDecode(File(f.path).readAsStringSync())))
-        .toList();
-    if (mounted) setState(() {});
-  }
-
-  File _audioFile(Track t) => File('${dir!.path}/${t.id}.mp3');
-  bool _isDownloaded(Track t) => _audioFile(t).existsSync();
-
-  Future<void> _play(Track t) async {
-    setState(() => current = t);
-    try {
-      if (_isDownloaded(t)) {
-        await player.setFilePath(_audioFile(t).path);
-      } else {
-        await player.setUrl(t.audio);
-      }
-      player.play();
-    } catch (e) {
-      _snack('Could not play this track');
-    }
-  }
-
-  Future<void> _download(Track t) async {
-    _snack('Downloading ${t.name}...');
-    try {
-      final r = await http.get(Uri.parse(t.audio));
-      await _audioFile(t).writeAsBytes(r.bodyBytes);
-      await File('${dir!.path}/${t.id}.json').writeAsString(jsonEncode(t.toJson()));
-      await _loadDownloads();
-      _snack('Saved for offline');
-    } catch (_) {
-      _snack('Download failed');
-    }
-  }
-
-  void _snack(String m) => ScaffoldMessenger.of(context)
-      .showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 2)));
-
-  Widget _list(List<Track> items) => ListView.builder(
-        itemCount: items.length,
-        itemBuilder: (_, i) {
-          final t = items[i];
-          return ListTile(
-            leading: ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: Image.network(t.image,
-                    width: 48,
-                    height: 48,
-                    errorBuilder: (_, __, ___) => const Icon(Icons.music_note))),
-            title: Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(t.artist),
-            trailing: t.isPreview ? const Text('30s') : IconButton(
-              icon: Icon(_isDownloaded(t) ? Icons.download_done : Icons.download),
-              onPressed: _isDownloaded(t) ? null : () => _download(t),
+  @override
+  Widget build(BuildContext context) => Column(children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: TextField(
+            controller: ctrl,
+            textInputAction: TextInputAction.search,
+            onSubmitted: _go,
+            decoration: InputDecoration(
+              hintText: 'Songs, movies, singers...',
+              prefixIcon: const Icon(Icons.search),
+              filled: true,
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(30), borderSide: BorderSide.none),
             ),
-            onTap: () => _play(t),
-          );
-        },
-      );
-
-  Widget _chips() => SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        child: Row(children: [
-          ChoiceChip(
-              label: const Text('Free full songs'),
-              selected: !mainstream,
-              onSelected: (_) {
-                mainstream = false;
-                _fetch(search.text);
-              }),
-          const SizedBox(width: 6),
-          ChoiceChip(
-              label: const Text('Film hits (30s)'),
-              selected: mainstream,
-              onSelected: (_) {
-                mainstream = true;
-                _fetch(search.text);
-              }),
-          const SizedBox(width: 12),
-          for (final l in ['Telugu', 'Hindi', 'Tamil', 'English', 'Punjabi'])
-            Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: ActionChip(
-                    label: Text(l),
-                    onPressed: () {
-                      search.text = '$l songs';
-                      _fetch('$l songs');
-                    })),
-        ]),
-      );
-
-  Widget _miniPlayer() {
-    if (current == null) return const SizedBox.shrink();
-    return Container(
-      color: Colors.grey.shade900,
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        StreamBuilder<Duration?>(
-          stream: player.durationStream,
-          builder: (_, d) => StreamBuilder<Duration>(
-            stream: player.positionStream,
-            builder: (_, p) {
-              final total = (d.data ?? Duration.zero).inMilliseconds.toDouble();
-              final pos = (p.data ?? Duration.zero).inMilliseconds.toDouble();
-              return Slider(
-                value: total == 0 ? 0 : pos.clamp(0, total),
-                max: total == 0 ? 1 : total,
-                onChanged: (v) => player.seek(Duration(milliseconds: v.toInt())),
-              );
-            },
           ),
         ),
-        ListTile(
-          dense: true,
-          title: Text(current!.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-          subtitle: Text(current!.artist),
-          trailing: StreamBuilder<PlayerState>(
-            stream: player.playerStateStream,
-            builder: (_, s) {
-              final playing = s.data?.playing ?? false;
-              return IconButton(
-                iconSize: 36,
-                icon: Icon(playing ? Icons.pause_circle : Icons.play_circle),
-                onPressed: () => playing ? player.pause() : player.play(),
-              );
-            },
-          ),
+        if (err != null) Padding(padding: const EdgeInsets.all(16), child: Text(err!)),
+        Expanded(
+          child: loading
+              ? const Center(child: CircularProgressIndicator())
+              : ListView.builder(
+                  itemCount: res.length,
+                  itemBuilder: (_, i) => ListTile(
+                    leading: ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: Image.network(res[i].image,
+                            width: 64, height: 48, fit: BoxFit.cover)),
+                    title: Text(res[i].title, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(res[i].artist),
+                    onTap: () => openPlayer(context, res, i),
+                  ),
+                ),
         ),
-      ]),
-    );
-  }
+      ]);
+}
+
+class NowPlaying extends StatefulWidget {
+  final List<Song> queue;
+  final int index;
+  const NowPlaying(this.queue, this.index, {super.key});
+  @override
+  State<NowPlaying> createState() => _NowPlayingState();
+}
+
+class _NowPlayingState extends State<NowPlaying> {
+  late final YoutubePlayerController c;
+  late int i;
+  bool shuffle = false;
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: tab == 0
-            ? TextField(
-                controller: search,
-                decoration: const InputDecoration(
-                    hintText: 'Search songs, artists...', border: InputBorder.none),
-                onSubmitted: _fetch,
-              )
-            : const Text('Downloads'),
-      ),
-      body: tab == 0
-          ? Column(children: [
-              _chips(),
-              Expanded(
-                  child: loading
-                      ? const Center(child: CircularProgressIndicator())
-                      : _list(results)),
-            ])
-          : (downloads.isEmpty
-              ? const Center(child: Text('No downloads yet'))
-              : _list(downloads)),
-      bottomNavigationBar: Column(mainAxisSize: MainAxisSize.min, children: [
-        _miniPlayer(),
-        NavigationBar(
-          selectedIndex: tab,
-          onDestinationSelected: (i) => setState(() => tab = i),
-          destinations: const [
-            NavigationDestination(icon: Icon(Icons.search), label: 'Discover'),
-            NavigationDestination(icon: Icon(Icons.download), label: 'Downloads'),
-          ],
-        ),
-      ]),
+  void initState() {
+    super.initState();
+    i = widget.index;
+    c = YoutubePlayerController.fromVideoId(
+      videoId: widget.queue[i].id,
+      autoPlay: true,
+      params: const YoutubePlayerParams(showFullscreenButton: true),
     );
+    c.listen((v) {
+      if (v.playerState == PlayerState.ended) _step(1);
+    });
+  }
+
+  void _jump(int n) {
+    setState(() => i = n);
+    c.loadVideoById(videoId: widget.queue[n].id);
+  }
+
+  void _step(int d) {
+    final len = widget.queue.length;
+    final n = shuffle && d > 0 ? Random().nextInt(len) : i + d;
+    if (n >= 0 && n < len) _jump(n);
   }
 
   @override
   void dispose() {
-    player.dispose();
+    c.close();
     super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = widget.queue;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Now playing')),
+      body: ListView(children: [
+        YoutubePlayer(controller: c, aspectRatio: 16 / 9),
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(q[i].title,
+                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            Text(q[i].artist, style: const TextStyle(color: Colors.grey)),
+          ]),
+        ),
+        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          IconButton(
+              icon: Icon(Icons.shuffle, color: shuffle ? green : null),
+              onPressed: () => setState(() => shuffle = !shuffle)),
+          IconButton(
+              iconSize: 44,
+              icon: const Icon(Icons.skip_previous),
+              onPressed: () => _step(-1)),
+          IconButton(
+              iconSize: 44, icon: const Icon(Icons.skip_next), onPressed: () => _step(1)),
+        ]),
+        const Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+            child: Text('Up next',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+        for (var k = i + 1; k < q.length; k++)
+          ListTile(
+            leading: Image.network(q[k].image, width: 64, height: 48, fit: BoxFit.cover),
+            title: Text(q[k].title, maxLines: 2, overflow: TextOverflow.ellipsis),
+            subtitle: Text(q[k].artist),
+            onTap: () => _jump(k),
+          ),
+      ]),
+    );
   }
 }
