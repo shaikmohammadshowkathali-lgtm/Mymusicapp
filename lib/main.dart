@@ -6,7 +6,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
 // Get a free client id at https://devportal.jamendo.com
-const clientId = 'YOUR_JAMENDO_CLIENT_ID';
+const clientId = '74b7884d';
 
 void main() => runApp(const MyApp());
 
