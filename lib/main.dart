@@ -6,7 +6,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
 // Get a free client id at https://devportal.jamendo.com
-const clientId = '74b7884d';
+const clientId = 'YOUR_JAMENDO_CLIENT_ID';
 
 void main() => runApp(const MyApp());
 
@@ -15,6 +15,13 @@ class Track {
   Track(this.id, this.name, this.artist, this.image, this.audio);
   factory Track.fromJson(Map j) => Track('${j['id']}', j['name'] ?? '',
       j['artist_name'] ?? '', j['image'] ?? '', j['audio'] ?? '');
+  factory Track.fromItunes(Map j) => Track(
+      '${j['trackId']}',
+      '${j['trackName'] ?? ''}',
+      '${j['artistName'] ?? ''}',
+      '${j['artworkUrl100'] ?? ''}'.replaceAll('100x100', '300x300'),
+      '${j['previewUrl'] ?? ''}');
+  bool get isPreview => audio.contains('mzstatic.com');
   Map toJson() =>
       {'id': id, 'name': name, 'artist_name': artist, 'image': image, 'audio': audio};
 }
@@ -45,6 +52,7 @@ class _HomeState extends State<Home> {
   Track? current;
   int tab = 0;
   bool loading = false;
+  bool mainstream = false;
   Directory? dir;
 
   @override
@@ -62,16 +70,32 @@ class _HomeState extends State<Home> {
   Future<void> _fetch(String q) async {
     setState(() => loading = true);
     try {
-      final uri = Uri.https('api.jamendo.com', '/v3.0/tracks/', {
-        'client_id': clientId,
-        'format': 'json',
-        'limit': '30',
-        'audioformat': 'mp32',
-        if (q.isEmpty) 'order': 'popularity_week' else 'search': q,
-      });
-      final r = await http.get(uri);
-      final list = (jsonDecode(r.body)['results'] as List);
-      results = list.map((e) => Track.fromJson(e)).toList();
+      if (mainstream) {
+        final uri = Uri.https('itunes.apple.com', '/search', {
+          'term': q.isEmpty ? 'telugu hits' : q,
+          'media': 'music',
+          'entity': 'song',
+          'country': 'IN',
+          'limit': '50',
+        });
+        final r = await http.get(uri);
+        final list = (jsonDecode(r.body)['results'] as List);
+        results = list
+            .where((e) => '${e['previewUrl'] ?? ''}' != '')
+            .map((e) => Track.fromItunes(e))
+            .toList();
+      } else {
+        final uri = Uri.https('api.jamendo.com', '/v3.0/tracks/', {
+          'client_id': clientId,
+          'format': 'json',
+          'limit': '30',
+          'audioformat': 'mp32',
+          if (q.isEmpty) 'order': 'popularity_week' else 'search': q,
+        });
+        final r = await http.get(uri);
+        final list = (jsonDecode(r.body)['results'] as List);
+        results = list.map((e) => Track.fromJson(e)).toList();
+      }
     } catch (_) {
       results = [];
     }
@@ -132,13 +156,45 @@ class _HomeState extends State<Home> {
                     errorBuilder: (_, __, ___) => const Icon(Icons.music_note))),
             title: Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text(t.artist),
-            trailing: IconButton(
+            trailing: t.isPreview ? const Text('30s') : IconButton(
               icon: Icon(_isDownloaded(t) ? Icons.download_done : Icons.download),
               onPressed: _isDownloaded(t) ? null : () => _download(t),
             ),
             onTap: () => _play(t),
           );
         },
+      );
+
+  Widget _chips() => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(children: [
+          ChoiceChip(
+              label: const Text('Free full songs'),
+              selected: !mainstream,
+              onSelected: (_) {
+                mainstream = false;
+                _fetch(search.text);
+              }),
+          const SizedBox(width: 6),
+          ChoiceChip(
+              label: const Text('Film hits (30s)'),
+              selected: mainstream,
+              onSelected: (_) {
+                mainstream = true;
+                _fetch(search.text);
+              }),
+          const SizedBox(width: 12),
+          for (final l in ['Telugu', 'Hindi', 'Tamil', 'English', 'Punjabi'])
+            Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ActionChip(
+                    label: Text(l),
+                    onPressed: () {
+                      search.text = '$l songs';
+                      _fetch('$l songs');
+                    })),
+        ]),
       );
 
   Widget _miniPlayer() {
@@ -195,7 +251,13 @@ class _HomeState extends State<Home> {
             : const Text('Downloads'),
       ),
       body: tab == 0
-          ? (loading ? const Center(child: CircularProgressIndicator()) : _list(results))
+          ? Column(children: [
+              _chips(),
+              Expanded(
+                  child: loading
+                      ? const Center(child: CircularProgressIndicator())
+                      : _list(results)),
+            ])
           : (downloads.isEmpty
               ? const Center(child: Text('No downloads yet'))
               : _list(downloads)),
